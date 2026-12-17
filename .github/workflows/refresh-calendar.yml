@@ -72,11 +72,13 @@ jobs:
             try { old = JSON.parse(fs.readFileSync(oldPath, 'utf8')); } catch {}
             const pages = { ...(old.pages || {}) };
             const transports = {};
+            let refreshed = 0;
             for (const kind of ['schedule', 'results']) {
               try {
                 const result = await getPage(sources[kind], kind);
                 pages[kind] = result.url.includes('r.jina.ai/') ? markdownToHtml(result.body) : result.body;
                 transports[kind] = result.url.includes('r.jina.ai/') ? 'reader-fallback' : 'direct';
+                refreshed++;
                 console.log(kind + ' cached, bytes:', pages[kind].length, 'transport:', transports[kind]);
               } catch (e) {
                 console.warn('Не удалось обновить ' + kind + '; сохранена предыдущая версия, если она была:', e.message);
@@ -86,9 +88,11 @@ jobs:
             const cache = {
               source: 'soccer365',
               sourceUrl: 'https://soccer365.ru/competitions/13/results/',
-              updatedAt: new Date().toISOString(),
+              updatedAt: refreshed ? new Date().toISOString() : (old.updatedAt || null),
+              lastAttemptAt: new Date().toISOString(),
+              refreshStatus: refreshed ? 'updated' : 'using-last-known-cache',
               pages,
-              transport: transports
+              transport: { ...(old.transport || {}), ...transports }
             };
             fs.mkdirSync('public', { recursive: true });
             fs.writeFileSync(oldPath, JSON.stringify(cache));
