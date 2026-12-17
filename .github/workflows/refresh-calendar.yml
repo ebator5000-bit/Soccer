@@ -1,4 +1,4 @@
-name: Update RPL calendar from Soccer365
+name: Update RPL calendar and results from Soccer365
 on:
   workflow_dispatch:
   schedule:
@@ -13,37 +13,47 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch Soccer365 calendar
+      - name: Fetch Soccer365 schedule and completed results
         run: |
           node <<'NODE'
           const fs = require('node:fs');
-          const urls = [
-            'https://soccer365.ru/competitions/13/shedule/',
-            'https://r.jina.ai/http://soccer365.ru/competitions/13/'
-          ];
           const sleep = ms => new Promise(r => setTimeout(r, ms));
-          async function get(url) {
-            let last = '';
-            for (let n = 1; n <= 4; n++) {
-              try {
-                const res = await fetch(url, {
-                  headers: {
-                    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36',
-                    'Accept': 'text/html,text/plain;q=0.9,*/*;q=0.8'
-                  },
-                  signal: AbortSignal.timeout(30000)
-                });
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                const body = await res.text();
-                if (body.length < 1500 || !/(soccer365|\d{2}\.\d{2},?\s+\d{1,2}:\d{2})/i.test(body))
-                  throw new Error('Получен пустой или неподходящий ответ');
-                return { body, url };
-              } catch (e) {
-                last = e.message || String(e);
-                if (n < 4) await sleep(n * 5000);
+          const sources = {
+            schedule: [
+              'https://soccer365.ru/competitions/13/shedule/',
+              'https://r.jina.ai/http://soccer365.ru/competitions/13/shedule/'
+            ],
+            results: [
+              'https://soccer365.ru/competitions/13/results/',
+              'https://r.jina.ai/http://soccer365.ru/competitions/13/results/'
+            ]
+          };
+          async function getPage(urls, kind) {
+            const errors = [];
+            for (const url of urls) {
+              for (let n = 1; n <= 3; n++) {
+                try {
+                  const res = await fetch(url, {
+                    headers: {
+                      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36',
+                      'Accept': 'text/html,text/plain;q=0.9,*/*;q=0.8'
+                    },
+                    signal: AbortSignal.timeout(30000)
+                  });
+                  if (!res.ok) throw new Error('HTTP ' + res.status);
+                  const body = await res.text();
+                  if (body.length < 1000) throw new Error('Слишком короткий ответ');
+                  if (kind === 'schedule' && !/\d{2}\.\d{2}/.test(body)) throw new Error('Нет дат матчей');
+                  if (kind === 'results' && !(/\d\s*[:：-]\s*\d/.test(body) || /результат|results|сч[её]т/i.test(body)))
+                    throw new Error('В ответе не обнаружены результаты матчей');
+                  return { body, url };
+                } catch (e) {
+                  errors.push(url + ' [' + n + ']: ' + (e.message || String(e)));
+                  if (n < 3) await sleep(n * 4000);
+                }
               }
             }
-            throw new Error(url + ': ' + last);
+            throw new Error(kind + ': ' + errors.join(' | '));
           }
           function markdownToHtml(md) {
             const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -57,27 +67,31 @@ jobs:
             }).join('\n');
           }
           (async () => {
-            let result, errors = [];
-            for (const url of urls) {
-              try { result = await get(url); break; }
-              catch (e) { errors.push(e.message); }
+            const oldPath = 'public/soccer365-cache.json';
+            let old = { source: 'soccer365', pages: {} };
+            try { old = JSON.parse(fs.readFileSync(oldPath, 'utf8')); } catch {}
+            const pages = { ...(old.pages || {}) };
+            const transports = {};
+            for (const kind of ['schedule', 'results']) {
+              try {
+                const result = await getPage(sources[kind], kind);
+                pages[kind] = result.url.includes('r.jina.ai/') ? markdownToHtml(result.body) : result.body;
+                transports[kind] = result.url.includes('r.jina.ai/') ? 'reader-fallback' : 'direct';
+                console.log(kind + ' cached, bytes:', pages[kind].length, 'transport:', transports[kind]);
+              } catch (e) {
+                console.warn('Не удалось обновить ' + kind + '; сохранена предыдущая версия, если она была:', e.message);
+                if (!pages[kind]) throw e;
+              }
             }
-            if (!result) throw new Error(errors.join(' | '));
-            let html = result.body;
-            if (result.url.includes('r.jina.ai/')) html = markdownToHtml(html);
-            const links = (html.match(/<a\b[^>]*href=/gi) || []).length;
-            if (links < 3 || !/\d{2}\.\d{2}/.test(html))
-              throw new Error('В ответе не обнаружен календарь с матчами; кэш не перезаписан.');
             const cache = {
               source: 'soccer365',
-              sourceUrl: 'https://soccer365.ru/competitions/13/',
+              sourceUrl: 'https://soccer365.ru/competitions/13/results/',
               updatedAt: new Date().toISOString(),
-              pages: { schedule: html },
-              transport: result.url.includes('r.jina.ai/') ? 'reader-fallback' : 'direct'
+              pages,
+              transport: transports
             };
             fs.mkdirSync('public', { recursive: true });
-            fs.writeFileSync('public/soccer365-cache.json', JSON.stringify(cache));
-            console.log('Calendar cached:', links, 'links; transport:', cache.transport);
+            fs.writeFileSync(oldPath, JSON.stringify(cache));
           })().catch(e => { console.error(e); process.exit(1); });
           NODE
       - name: Publish cache
@@ -86,8 +100,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/soccer365-cache.json
           if git diff --cached --quiet; then
-            echo "Calendar cache unchanged"
+            echo "Calendar/results cache unchanged"
           else
-            git commit -m "Refresh Soccer365 RPL calendar"
+            git commit -m "Refresh Soccer365 calendar and results cache"
             git push
           fi
