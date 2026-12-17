@@ -24,8 +24,8 @@ jobs:
               'https://r.jina.ai/http://soccer365.ru/competitions/13/shedule/'
             ],
             results: [
-              'https://soccer365.ru/competitions/13/2025-2026/results/',
-              'https://r.jina.ai/http://soccer365.ru/competitions/13/2025-2026/results/'
+              'https://soccer365.ru/competitions/13/results/',
+              'https://r.jina.ai/http://soccer365.ru/competitions/13/results/'
             ]
           };
           async function getPage(urls, kind) {
