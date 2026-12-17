@@ -1,0 +1,93 @@
+name: Update RPL calendar from Soccer365
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+permissions:
+  contents: write
+concurrency:
+  group: soccer365-calendar
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Soccer365 calendar
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const urls = [
+            'https://soccer365.ru/competitions/13/',
+            'https://r.jina.ai/http://soccer365.ru/competitions/13/'
+          ];
+          const sleep = ms => new Promise(r => setTimeout(r, ms));
+          async function get(url) {
+            let last = '';
+            for (let n = 1; n <= 4; n++) {
+              try {
+                const res = await fetch(url, {
+                  headers: {
+                    'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36',
+                    'Accept': 'text/html,text/plain;q=0.9,*/*;q=0.8'
+                  },
+                  signal: AbortSignal.timeout(30000)
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const body = await res.text();
+                if (body.length < 1500 || !/(soccer365|\d{2}\.\d{2},?\s+\d{1,2}:\d{2})/i.test(body))
+                  throw new Error('Получен пустой или неподходящий ответ');
+                return { body, url };
+              } catch (e) {
+                last = e.message || String(e);
+                if (n < 4) await sleep(n * 5000);
+              }
+            }
+            throw new Error(url + ': ' + last);
+          }
+          function markdownToHtml(md) {
+            const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+            const inline = s => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+              '<a href="$2">$1</a>');
+            return md.split(/\r?\n/).map(line => {
+              const h = line.match(/^#{1,6}\s+(.+)$/);
+              if (h) return '<h3>' + inline(h[1]) + '</h3>';
+              if (/^\s*[-*]\s+/.test(line)) return '<div>' + inline(line.replace(/^\s*[-*]\s+/,'')) + '</div>';
+              return line.trim() ? '<p>' + inline(line) + '</p>' : '';
+            }).join('\n');
+          }
+          (async () => {
+            let result, errors = [];
+            for (const url of urls) {
+              try { result = await get(url); break; }
+              catch (e) { errors.push(e.message); }
+            }
+            if (!result) throw new Error(errors.join(' | '));
+            let html = result.body;
+            if (result.url.includes('r.jina.ai/')) html = markdownToHtml(html);
+            const links = (html.match(/<a\b[^>]*href=/gi) || []).length;
+            if (links < 3 || !/\d{2}\.\d{2}/.test(html))
+              throw new Error('В ответе не обнаружен календарь с матчами; кэш не перезаписан.');
+            const cache = {
+              source: 'soccer365',
+              sourceUrl: 'https://soccer365.ru/competitions/13/',
+              updatedAt: new Date().toISOString(),
+              pages: { competition: html },
+              transport: result.url.includes('r.jina.ai/') ? 'reader-fallback' : 'direct'
+            };
+            fs.mkdirSync('public', { recursive: true });
+            fs.writeFileSync('public/soccer365-cache.json', JSON.stringify(cache));
+            console.log('Calendar cached:', links, 'links; transport:', cache.transport);
+          })().catch(e => { console.error(e); process.exit(1); });
+          NODE
+      - name: Publish cache
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/soccer365-cache.json
+          if git diff --cached --quiet; then
+            echo "Calendar cache unchanged"
+          else
+            git commit -m "Refresh Soccer365 RPL calendar"
+            git push
+          fi
