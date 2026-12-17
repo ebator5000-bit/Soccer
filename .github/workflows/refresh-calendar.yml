@@ -18,7 +18,7 @@ jobs:
           node <<'NODE'
           const fs = require('node:fs');
           const urls = [
-            'https://soccer365.ru/competitions/13/',
+            'https://soccer365.ru/competitions/13/shedule/',
             'https://r.jina.ai/http://soccer365.ru/competitions/13/'
           ];
           const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -72,7 +72,7 @@ jobs:
               source: 'soccer365',
               sourceUrl: 'https://soccer365.ru/competitions/13/',
               updatedAt: new Date().toISOString(),
-              pages: { competition: html },
+              pages: { schedule: html },
               transport: result.url.includes('r.jina.ai/') ? 'reader-fallback' : 'direct'
             };
             fs.mkdirSync('public', { recursive: true });
